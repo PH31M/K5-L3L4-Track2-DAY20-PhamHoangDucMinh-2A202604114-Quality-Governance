@@ -1,5 +1,7 @@
 from lib.types import BatchAction, RuleResult, RuleSpec
 
+_SEVERITY_ORDER: tuple[BatchAction, ...] = ("PASS", "WARN", "QUARANTINE", "HOLD")
+
 
 def summarize_rule(rule: RuleSpec, eligible_count: int, bad_ids: list[str]) -> RuleResult:
     """Nhận đặc tả rule, số đơn vị đủ điều kiện và danh sách ID lỗi có thể lặp.
@@ -9,7 +11,19 @@ def summarize_rule(rule: RuleSpec, eligible_count: int, bad_ids: list[str]) -> R
 
     Khi bị kẹt, xem docs/PSEUDOCODE.md và Ch2 s9–s19 và Ch3 s20–s31.
     """
-    raise NotImplementedError("TODO CP1: summarize_rule")
+    unique_bad = sorted(set(bad_ids))
+    if len(unique_bad) > eligible_count:
+        raise ValueError(f"{rule.rule_id}: số ID lỗi ({len(unique_bad)}) vượt mẫu số ({eligible_count})")
+    if eligible_count == 0:
+        action = "WARN" if rule.severity == "WARN" else "HOLD"
+        return RuleResult(rule.rule_id, 0, unique_bad, None, "NO_DATA", rule.severity, action)
+    good = eligible_count - len(unique_bad)
+    pass_rate = good / eligible_count
+    # So biên bằng nhân chéo để tránh sai số dấu phẩy động.
+    outcome = "PASS" if good * 100 >= rule.threshold * eligible_count else "FAIL"
+    action = "PASS" if outcome == "PASS" else rule.action
+    return RuleResult(rule.rule_id, eligible_count, unique_bad, pass_rate, outcome,
+                      rule.severity, action)
 
 
 def decide_action(results: list[RuleResult]) -> BatchAction:
@@ -20,4 +34,4 @@ def decide_action(results: list[RuleResult]) -> BatchAction:
 
     Khi bị kẹt, xem docs/PSEUDOCODE.md và Ch2 s9–s19 và Ch3 s20–s31.
     """
-    raise NotImplementedError("TODO CP1: decide_action")
+    return max((result.action for result in results), key=_SEVERITY_ORDER.index, default="PASS")
