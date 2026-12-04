@@ -1,6 +1,8 @@
 # Phần mở rộng
 
-Các điểm vào dưới đây là TODO chưa cài. Cách kiểm và tính điểm ở [STRETCH](../docs/STRETCH.md).
+Đã cài S6–S14 (chạy offline trên fixture). S1–S5 chưa làm vì cần GX, datacontract-cli, OPA, Marquez hoặc LLM. Cách kiểm và tính điểm ở [STRETCH](../docs/STRETCH.md).
+
+Kiểm lại: `python -m pytest tests/stretch/test_s6_s8.py tests/stretch/test_s9_s10.py tests/stretch/test_s11_s14.py -q` (round-trip MLflow của S12 và parser Prometheus của S13 cần `uv sync --locked --extra obs`). Bằng chứng S8: `results/stretch/erasure_plan.json` sinh bởi `python stretch/erasure.py`.
 
 | Mã | Lệnh hoặc điểm vào | Bằng chứng |
 |---|---|---|

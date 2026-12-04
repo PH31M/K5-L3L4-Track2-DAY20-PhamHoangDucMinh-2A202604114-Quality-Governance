@@ -11,6 +11,25 @@ _EMAIL = r"[A-Za-z0-9!#$%&'*+/=?^_\x60{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_\x60{|}
 _QUERY = ("SELECT order_id, region, order_status, amount_vnd, masked_email, delivery_note "
           "FROM serving.orders_agent WHERE region = ? ORDER BY order_id")
 
+_ALLOWED_ROLE = "agent"
+_ALLOWED_ACTION = "read"
+_ALLOWED_RESOURCE = "orders_agent"
+
+_PROVINCE = "(?:" + "|".join(sorted(PROVINCE_CODES)) + ")"
+# Tiền tố 0 hoặc +84, rồi đúng 9 chữ số (chữ số đầu 3/5/7/8/9), tối đa một dấu phân cách mỗi vị trí.
+_PHONE = r"(?:0|\+84)[ .-]?[35789](?:[ .-]?[0-9]){8}"
+_NATIONAL_ID = _PROVINCE + r"[0-9]{9}"
+
+_FULL = (("EMAIL", re.compile(_EMAIL)), ("PHONE", re.compile(_PHONE)),
+         ("NATIONAL_ID", re.compile(_NATIONAL_ID)))
+
+# Ranh giới theo docs/POLICY.md: match phải đứng độc lập, không nằm giữa mã nghiệp vụ.
+_SPANS = re.compile(
+    r"(?P<EMAIL>(?<![\w.@])" + _EMAIL + r"(?![\w@-]))"
+    r"|(?P<NATIONAL_ID>(?<![\w.-])" + _NATIONAL_ID + r"(?!\w|[ .-][0-9]))"
+    r"|(?P<PHONE>(?<![\w.+-])" + _PHONE + r"(?!\w|[ .-][0-9]))"
+)
+
 
 
 def detect_pii(value: str | None) -> PiiType | None:
@@ -21,7 +40,15 @@ def detect_pii(value: str | None) -> PiiType | None:
 
     Khi bị kẹt, xem docs/PSEUDOCODE.md và Ch7 s67–s82 và s97.
     """
-    raise NotImplementedError("TODO CP5: detect_pii")
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    for kind, pattern in _FULL:
+        if pattern.fullmatch(text):
+            return kind
+    return None
 
 
 def find_pii_spans(text: str) -> list[PiiSpan]:
@@ -32,7 +59,10 @@ def find_pii_spans(text: str) -> list[PiiSpan]:
 
     Khi bị kẹt, xem docs/PSEUDOCODE.md và Ch7 s67–s82 và s97.
     """
-    raise NotImplementedError("TODO CP5: find_pii_spans")
+    if not isinstance(text, str) or not text:
+        return []
+    return [PiiSpan(match.start(), match.end(), match.lastgroup)
+            for match in _SPANS.finditer(text)]
 
 
 def classify_columns(samples: dict[str, list[str | None]],
@@ -45,7 +75,13 @@ def classify_columns(samples: dict[str, list[str | None]],
 
     Khi bị kẹt, xem docs/PSEUDOCODE.md và Ch7 s67–s82 và s97.
     """
-    raise NotImplementedError("TODO CP5: classify_columns")
+    labels: dict[str, Classification] = {}
+    for column, values in samples.items():
+        usable = [value for value in values if isinstance(value, str) and value.strip()]
+        hits = sum(detect_pii(value) is not None for value in usable)
+        restricted = not usable or hits >= threshold * len(usable)
+        labels[column] = "restricted" if restricted else "internal"
+    return labels
 
 
 def decide(principal: Principal | None, request: AccessRequest) -> Decision:
@@ -56,7 +92,18 @@ def decide(principal: Principal | None, request: AccessRequest) -> Decision:
 
     Khi bị kẹt, xem docs/PSEUDOCODE.md và Ch7 s67–s82 và s97.
     """
-    raise NotImplementedError("TODO CP5: decide")
+    if principal is None or principal.principal_id != request.principal_id:
+        return Decision(False, "UNKNOWN_PRINCIPAL")
+    if principal.role != _ALLOWED_ROLE:
+        return Decision(False, "ROLE_DENIED")
+    if request.action != _ALLOWED_ACTION:
+        return Decision(False, "ACTION_DENIED")
+    if request.resource != _ALLOWED_RESOURCE:
+        return Decision(False, "RESOURCE_DENIED")
+    # Vùng luôn lấy từ registry; vùng tự khai trong request chỉ được so khớp, không được tin.
+    if principal.region is None or request.region != principal.region:
+        return Decision(False, "REGION_DENIED")
+    return Decision(True, "ALLOW_REGION", principal.region)
 
 
 def read_orders(con: GatewayConnection, decision: Decision) -> list[dict]:
@@ -69,4 +116,8 @@ def read_orders(con: GatewayConnection, decision: Decision) -> list[dict]:
 
     Khi bị kẹt, xem docs/PSEUDOCODE.md và Ch7 s67–s82 và s97.
     """
-    raise NotImplementedError("TODO CP5: read_orders")
+    if not decision.allow or not decision.region:
+        return []
+    cursor = con.execute(_QUERY, [decision.region])
+    columns = [item[0] for item in cursor.description]
+    return [dict(zip(columns, row)) for row in cursor.fetchall()]

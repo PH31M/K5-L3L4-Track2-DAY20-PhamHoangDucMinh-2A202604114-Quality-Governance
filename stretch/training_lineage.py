@@ -3,6 +3,9 @@
 MLflow 3 chưa phát OpenLineage, nên lab nối hai phía bằng tay: tag trên run MLflow mang digest
 snapshot Gold, và sự kiện OpenLineage của job huấn luyện mang facet "mlflow" trỏ về run đó.
 """
+from lib.clock import parse_utc, run_id, utc
+from lib.runevent import RUN_SCHEMA, dataset_version_facet
+from stretch.ol_facets import MLFLOW_SCHEMA, NAMESPACE, PRODUCER
 
 TRAIN_JOB = "train_cancel_model"
 
@@ -19,7 +22,22 @@ def training_run_record(gate: dict, snapshot: dict, params: dict) -> dict:
      "params": params}
     Giá trị tag là chuỗi (MLflow lưu tag dạng chuỗi).
     """
-    raise NotImplementedError("TODO S12: training_run_record")
+    if gate.get("decision") != "PUBLISH":
+        return {"allowed": False, "reason": f"GATE_{gate.get('decision')}", "tags": {}}
+    tags = {
+        "lineage.dataset_name": snapshot["name"],
+        "lineage.dataset_version": snapshot["version"],
+        "lineage.dataset_sha256": snapshot["sha256"],
+        "lineage.gate_decision": gate["decision"],
+        "lineage.candidate_id": gate.get("candidate_id"),
+    }
+    return {
+        "allowed": True, "reason": None,
+        "tags": {key: str(value) for key, value in tags.items()},
+        "dataset": {"name": snapshot["name"], "digest": snapshot["sha256"][:16],
+                    "context": "training", "rows": snapshot["rows"]},
+        "params": params,
+    }
 
 
 def training_event(record: dict, mlflow_run_id: str, experiment: str, event_time: str) -> dict:
@@ -33,7 +51,22 @@ def training_event(record: dict, mlflow_run_id: str, experiment: str, event_time
     - outputs rỗng. validate_full phải qua.
     record không cho phép thì ném ValueError.
     """
-    raise NotImplementedError("TODO S12: training_event")
+    if not record.get("allowed"):
+        raise ValueError("Cổng chưa PUBLISH nên không phát sự kiện huấn luyện")
+    tags, data = record["tags"], record["dataset"]
+    version = tags["lineage.dataset_version"]
+    utc(parse_utc(event_time))  # chỉ nhận mốc UTC có Z
+    return {
+        "eventType": "COMPLETE", "eventTime": event_time, "producer": PRODUCER,
+        "schemaURL": RUN_SCHEMA + "#/$defs/RunEvent",
+        "run": {"runId": run_id(version, TRAIN_JOB), "facets": {"mlflow": {
+            "_producer": PRODUCER, "_schemaURL": MLFLOW_SCHEMA, "runId": mlflow_run_id,
+            "experiment": experiment, "datasetDigest": data["digest"]}}},
+        "job": {"namespace": NAMESPACE, "name": TRAIN_JOB, "facets": {}},
+        "inputs": [{"namespace": NAMESPACE, "name": data["name"],
+                    "facets": {"version": dataset_version_facet(version)}}],
+        "outputs": [],
+    }
 
 
 def log_to_mlflow(record: dict, tracking_uri: str, experiment: str) -> str:
@@ -45,4 +78,24 @@ def log_to_mlflow(record: dict, tracking_uri: str, experiment: str) -> str:
     (mlflow.data.MetaDataset cần mlflow.types/numpy nên không chạy với bản skinny.)
     Trả run_id. Không gọi mạng ngoài: tracking_uri là sqlite cục bộ trong bài kiểm.
     """
-    raise NotImplementedError("TODO S12: log_to_mlflow")
+    if not record.get("allowed"):
+        raise ValueError("Cổng chưa PUBLISH nên không ghi run huấn luyện")
+    import json
+
+    from mlflow import MlflowClient
+    from mlflow.entities import Dataset, DatasetInput, InputTag
+
+    client = MlflowClient(tracking_uri)
+    found = client.get_experiment_by_name(experiment)
+    experiment_id = found.experiment_id if found else client.create_experiment(experiment)
+    run = client.create_run(experiment_id, tags=record["tags"])
+    run_id_ = run.info.run_id
+    for key, value in record["params"].items():
+        client.log_param(run_id_, key, value)
+    data = record["dataset"]
+    dataset = Dataset(name=data["name"], digest=data["digest"], source_type="gold_snapshot",
+                      source=json.dumps({"version": record["tags"]["lineage.dataset_version"]}))
+    client.log_inputs(run_id_, datasets=[DatasetInput(
+        dataset, tags=[InputTag("mlflow.data.context", data["context"])])])
+    client.set_terminated(run_id_)
+    return run_id_
